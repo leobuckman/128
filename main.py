@@ -3,8 +3,9 @@ Weather Dip Trading System - Main Entry Point
 
 Monitors Kalshi temperature markets for dip buying opportunities:
 - Looks for contracts that hit 90+ cents YES price after 9 AM local time
-- Places GTC buy order at 55 cents when a contract qualifies
-- Places GTC sell order at 80 cents when buy fills
+- Monitors orderbook for price drops to target (55 cents)
+- Waits 15 seconds for price stability before buying
+- Places GTC sell order at 80 cents after buy fills
 """
 
 import asyncio
@@ -16,6 +17,7 @@ from datetime import datetime
 from api import KalshiAPI
 from config import CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD, BUY_PRICE, SELL_TARGET
 from models import ContractState
+from orderbook_manager import OrderBookManager
 from strategy import DipStrategy
 from websocket_client import KalshiWebSocket
 
@@ -32,9 +34,15 @@ class WeatherDipTrader:
     def __init__(self):
         self.api = KalshiAPI()
         self.ws_client = KalshiWebSocket(
+            on_snapshot=self._on_snapshot,
+            on_delta=self._on_delta,
             on_fill=self._on_fill,
             on_connect=self._on_ws_connect,
             on_disconnect=self._on_ws_disconnect,
+        )
+        self.ob_manager = OrderBookManager(
+            self.ws_client,
+            on_update=self._on_orderbook_update,
         )
         self.strategy = DipStrategy(self.api)
 
@@ -51,9 +59,30 @@ class WeatherDipTrader:
         logger.warning("WebSocket disconnected")
         self._ws_connected = False
 
+    def _on_snapshot(self, ticker: str, data: dict):
+        """Handle orderbook snapshot."""
+        self.ob_manager.handle_snapshot(ticker, data)
+
+    def _on_delta(self, ticker: str, data: dict):
+        """Handle orderbook delta."""
+        self.ob_manager.handle_delta(ticker, data)
+
     def _on_fill(self, fill_data: dict):
         """Handle fill notification from WebSocket."""
         self.strategy.handle_fill(fill_data)
+
+    def _on_orderbook_update(self, ticker: str):
+        """Called when orderbook updates - check for entry signals."""
+        book = self.ob_manager.get_book(ticker)
+        if not book:
+            return
+
+        yes_ask = book.get_best_yes_ask()
+        if yes_ask is None:
+            return
+
+        price_cents, _ = yes_ask
+        self.strategy.on_orderbook_update(ticker, price_cents)
 
     def _ticker_to_city(self, ticker: str) -> str:
         """Extract city from ticker by matching series prefix."""
@@ -89,11 +118,6 @@ class WeatherDipTrader:
     def analyze_historical_prices(self, city_markets: dict, full_refresh: bool = False):
         """
         Analyze each contract's historical max price after 9 AM.
-        Places buy orders for newly qualified contracts.
-
-        Args:
-            city_markets: Dict of city -> list of market dicts
-            full_refresh: If True, fetch all history. If False, fetch incrementally.
         """
         if full_refresh:
             logger.info("Fetching full historical data...")
@@ -133,10 +157,7 @@ class WeatherDipTrader:
                 except Exception as e:
                     logger.error(f"History analysis failed for {ticker}: {e}")
 
-        # Place buy orders for newly qualified contracts
-        for ticker, city, _ in newly_qualified:
-            if ticker not in self.strategy.buy_orders and ticker not in self.strategy.sell_orders:
-                self.strategy.place_buy_order(ticker, city)
+        return newly_qualified
 
     async def run(self):
         """Main trading loop."""
@@ -144,7 +165,7 @@ class WeatherDipTrader:
 
         logger.info("=" * 60)
         logger.info("Weather Dip Trading System Starting")
-        logger.info(f"Strategy: Buy @ {BUY_PRICE}c, Sell @ {SELL_TARGET}c")
+        logger.info(f"Strategy: Buy @ {BUY_PRICE}c (after 15s stability), Sell @ {SELL_TARGET}c")
         logger.info("=" * 60)
 
         # Show balance
@@ -178,9 +199,11 @@ class WeatherDipTrader:
                 break
             await asyncio.sleep(0.5)
 
-        # Subscribe to fill notifications
+        # Subscribe to orderbook updates and fill notifications
         if self._ws_connected:
             await self.ws_client.subscribe_to_fills()
+            if self.strategy.tickers_to_monitor:
+                await self.ws_client.subscribe(list(self.strategy.tickers_to_monitor))
 
         # 4. Main monitoring loop
         logger.info("Entering main monitoring loop...")
@@ -195,25 +218,53 @@ class WeatherDipTrader:
                     self._last_history_scan = now
 
                     # Incremental update (only fetch new trades)
-                    self.analyze_historical_prices(self._city_markets, full_refresh=False)
+                    newly_qualified = self.analyze_historical_prices(
+                        self._city_markets, full_refresh=False
+                    )
 
-                # Log status
-                buy_count = len(self.strategy.buy_orders)
+                    # Subscribe to new qualified tickers
+                    if newly_qualified and self._ws_connected:
+                        new_tickers = [t for t, _, _ in newly_qualified]
+                        await self.ws_client.subscribe(new_tickers)
+
+                # Check pending signals that might be ready
+                self.strategy.check_pending_signals()
+
+                # Log status with current prices
+                pending_count = len(self.strategy.pending_signals)
                 sell_count = len(self.strategy.sell_orders)
+                position_count = len(self.strategy.positions)
                 qualified_count = len(self.strategy.tickers_to_monitor)
 
                 logger.info(
                     f"Status: {qualified_count} qualified | "
-                    f"{buy_count} buy orders | {sell_count} sell orders"
+                    f"{pending_count} pending | {position_count} positions | {sell_count} sell orders"
                 )
 
-                for ticker, order in self.strategy.buy_orders.items():
-                    logger.info(f"  BUY: {ticker} @ {order.price_cents}c x{order.size}")
+                # Show pending signals with countdown
+                pending_status = self.strategy.get_pending_signal_status()
+                for ticker, remaining in pending_status.items():
+                    logger.info(f"  PENDING: {ticker:<26} | {remaining:.1f}s remaining")
 
+                # Show positions waiting for sell
+                for ticker, pos in self.strategy.positions.items():
+                    logger.info(
+                        f"  POSITION: {ticker:<26} | entry: {pos['entry_price']}c | x{pos['size']}"
+                    )
+
+                # Show sell orders with current bid
                 for ticker, order in self.strategy.sell_orders.items():
-                    logger.info(f"  SELL: {ticker} @ {order.price_cents}c x{order.size}")
+                    try:
+                        market = self.api.get_market(ticker)
+                        yes_bid = market.get("market", {}).get("yes_bid", 0)
+                        logger.info(
+                            f"  SELL: {ticker:<26} | order: {order.price_cents:>3}c | "
+                            f"bid: {yes_bid:>3}c | x{order.size}"
+                        )
+                    except Exception:
+                        logger.info(f"  SELL: {ticker:<26} | order: {order.price_cents:>3}c | x{order.size}")
 
-                await asyncio.sleep(30)
+                await asyncio.sleep(10)
 
         except asyncio.CancelledError:
             logger.info("Shutdown requested")

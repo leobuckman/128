@@ -239,7 +239,7 @@ class KalshiAPI:
             "action": "buy",
             "side": side.lower(),
             "type": "limit",
-            "time_in_force": "gtc",
+            "time_in_force": "good_till_canceled",
             "count": size,
             "yes_price" if side.upper() == "YES" else "no_price": price_cents,
         }
@@ -261,7 +261,7 @@ class KalshiAPI:
             "action": "sell",
             "side": side.lower(),
             "type": "limit",
-            "time_in_force": "gtc",
+            "time_in_force": "good_till_canceled",
             "count": size,
             "yes_price" if side.upper() == "YES" else "no_price": price_cents,
         }

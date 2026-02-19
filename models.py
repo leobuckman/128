@@ -106,3 +106,16 @@ class ContractState:
     max_price_after_9am: Optional[float]  # cents, None if not yet computed
     qualifies: bool
     last_history_fetch: float  # timestamp
+
+
+@dataclass
+class OpenOrder:
+    """Tracks an open GTC order."""
+    order_id: str
+    ticker: str
+    city: str
+    side: str  # "buy" or "sell"
+    action: str  # "buy" or "sell"
+    price_cents: int
+    size: int
+    placed_time: float

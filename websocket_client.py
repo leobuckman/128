@@ -24,12 +24,13 @@ logger = logging.getLogger(__name__)
 
 
 class KalshiWebSocket:
-    """WebSocket client for Kalshi real-time order book updates."""
+    """WebSocket client for Kalshi real-time order book updates and fill notifications."""
 
     def __init__(
         self,
         on_snapshot: Optional[Callable[[str, dict], None]] = None,
         on_delta: Optional[Callable[[str, dict], None]] = None,
+        on_fill: Optional[Callable[[dict], None]] = None,
         on_connect: Optional[Callable[[], None]] = None,
         on_disconnect: Optional[Callable[[], None]] = None,
     ):
@@ -44,6 +45,7 @@ class KalshiWebSocket:
 
         self.on_snapshot = on_snapshot
         self.on_delta = on_delta
+        self.on_fill = on_fill
         self.on_connect = on_connect
         self.on_disconnect = on_disconnect
 
@@ -173,6 +175,23 @@ class KalshiWebSocket:
         if to_add:
             await self.subscribe(to_add)
 
+    async def subscribe_to_fills(self) -> None:
+        """Subscribe to fill notifications for the authenticated user."""
+        if not self._ws:
+            return
+
+        msg_id = self._next_message_id()
+        msg = {
+            "id": msg_id,
+            "cmd": "subscribe",
+            "params": {
+                "channels": ["fill"],
+            }
+        }
+
+        await self._ws.send(json.dumps(msg))
+        logger.info("Subscribed to fill notifications")
+
     def get_subscribed_tickers(self) -> Set[str]:
         """Return set of currently subscribed tickers."""
         return self._subscribed_tickers.copy()
@@ -199,6 +218,11 @@ class KalshiWebSocket:
             if ticker and self.on_delta:
                 self.on_delta(ticker, data)
 
+        elif msg_type == "fill":
+            data = msg.get("msg", {})
+            if self.on_fill:
+                self.on_fill(data)
+
         elif msg_type == "subscribed":
             # Store subscription IDs for later unsubscribe
             data = msg.get("msg", {})
@@ -218,7 +242,7 @@ class KalshiWebSocket:
                     self._subscription_ids[ticker] = sid
                 logger.debug("Subscription confirmed: sid=%s tickers=%s", sid, tickers)
             elif sid:
-                logger.warning("Subscription confirmed but no tickers found: sid=%s msg_id=%s", sid, msg_id)
+                logger.debug("Subscription confirmed: sid=%s", sid)
 
         elif msg_type == "error":
             error = msg.get("msg", {})

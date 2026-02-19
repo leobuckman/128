@@ -5,9 +5,8 @@ Configuration for Kalshi weather dip trading strategy.
 import math
 
 # Strategy parameters
-BUY_RANGE_MIN = 10      # cents (inclusive) - buy when YES ask >= this
-BUY_RANGE_MAX = 15      # cents (exclusive) - buy when YES ask < this
-SELL_TARGET = 80        # cents - sell when YES bid hits this
+BUY_PRICE = 55          # cents - GTC buy order price
+SELL_TARGET = 80        # cents - GTC sell order price
 MAX_HIGH_THRESHOLD = 90 # cents - historical max YES price required to qualify
 MAX_TRADE_COST = 5.0    # dollars - max spend per trade
 HISTORY_REFRESH_INTERVAL = 60   # seconds between incremental history updates

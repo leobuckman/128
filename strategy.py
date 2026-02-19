@@ -1,5 +1,5 @@
 """
-Weather dip buying strategy logic.
+Weather dip buying strategy logic using GTC limit orders.
 """
 
 import logging
@@ -10,30 +10,31 @@ from zoneinfo import ZoneInfo
 
 from api import KalshiAPI
 from config import (
-    BUY_RANGE_MIN,
-    BUY_RANGE_MAX,
+    BUY_PRICE,
     SELL_TARGET,
     MAX_HIGH_THRESHOLD,
     MAX_TRADE_COST,
     CITY_TIMEZONES,
 )
-from models import ContractState, LocalOrderBook, Position
-from orderbook_manager import OrderBookManager
+from models import ContractState, OpenOrder
 
 logger = logging.getLogger(__name__)
 
 
 class DipStrategy:
-    """Weather dip buying strategy implementation."""
+    """Weather dip buying strategy using GTC limit orders."""
 
-    def __init__(self, api: KalshiAPI, orderbook_manager: OrderBookManager):
+    def __init__(self, api: KalshiAPI):
         self.api = api
-        self.ob_manager = orderbook_manager
 
         # State tracking
         self.contract_states: Dict[str, ContractState] = {}  # ticker -> state
-        self.positions: Dict[str, Position] = {}  # ticker -> position
         self.tickers_to_monitor: Set[str] = set()  # qualified tickers
+
+        # Order tracking
+        self.buy_orders: Dict[str, OpenOrder] = {}  # ticker -> open buy order
+        self.sell_orders: Dict[str, OpenOrder] = {}  # ticker -> open sell order
+        self.order_id_to_ticker: Dict[str, str] = {}  # order_id -> ticker
 
         # Trade history cache: ticker -> list of trades
         self._trade_cache: Dict[str, List[dict]] = {}
@@ -95,123 +96,135 @@ class DipStrategy:
         max_yes_price = max(t.get("yes_price", 0) for t in cached_trades)
         return float(max_yes_price)
 
-    def check_entry_signal(self, ticker: str, book: LocalOrderBook) -> bool:
-        """
-        Check if entry conditions are met:
-        1. Contract qualifies (max historical >= 90 cents after 9am)
-        2. Current YES ask is in [10, 15) cents
-        3. No existing position
-        """
-        if ticker in self.positions:
-            return False
-
-        state = self.contract_states.get(ticker)
-        if not state or not state.qualifies:
-            return False
-
-        yes_ask = book.get_best_yes_ask()
-        if yes_ask is None:
-            return False
-
-        price_cents, size = yes_ask
-        return BUY_RANGE_MIN <= price_cents < BUY_RANGE_MAX and size > 0
-
-    def check_exit_signal(self, ticker: str, book: LocalOrderBook) -> bool:
-        """
-        Check if exit conditions are met:
-        YES ask >= 80 cents
-        """
-        if ticker not in self.positions:
-            return False
-
-        yes_ask = book.get_best_yes_ask()
-        if yes_ask is None:
-            return False
-
-        price_cents, _ = yes_ask
-        return price_cents >= SELL_TARGET
-
     def calculate_position_size(self, price_cents: int) -> int:
         """Calculate max contracts we can buy with MAX_TRADE_COST budget."""
         price_dollars = price_cents / 100.0
         max_contracts = int(MAX_TRADE_COST / price_dollars)
         return max(1, max_contracts)
 
-    def execute_entry(self, ticker: str, city: str) -> Optional[Position]:
-        """Execute buy order and create position."""
-        book = self.ob_manager.get_book(ticker)
-        if not book:
+    def place_buy_order(self, ticker: str, city: str) -> Optional[OpenOrder]:
+        """Place a GTC buy order for a qualified contract."""
+        if ticker in self.buy_orders:
+            logger.debug(f"Buy order already exists for {ticker}")
             return None
 
-        yes_ask = book.get_best_yes_ask()
-        if yes_ask is None:
-            return None
-
-        price_cents, available_size = yes_ask
-        price_dollars = price_cents / 100.0
-
-        size = min(self.calculate_position_size(price_cents), available_size)
+        size = self.calculate_position_size(BUY_PRICE)
+        price_dollars = BUY_PRICE / 100.0
 
         try:
-            result = self.api.place_ioc_order(ticker, "YES", price_dollars, size)
-            if result.fill_count > 0:
-                entry_price = result.total_cost / result.fill_count if result.fill_count else 0
-                position = Position(
+            order_id = self.api.place_gtc_order(ticker, "YES", price_dollars, size)
+            if order_id:
+                order = OpenOrder(
+                    order_id=order_id,
                     ticker=ticker,
                     city=city,
                     side="YES",
-                    size=result.fill_count,
-                    entry_price=entry_price,
-                    entry_cost=result.total_cost + result.fees,
-                    entry_time=time.time(),
-                    max_historical_price=self.contract_states[ticker].max_price_after_9am or 0,
+                    action="buy",
+                    price_cents=BUY_PRICE,
+                    size=size,
+                    placed_time=time.time(),
                 )
-                self.positions[ticker] = position
+                self.buy_orders[ticker] = order
+                self.order_id_to_ticker[order_id] = ticker
                 logger.info(
-                    f"ENTRY: {ticker} | bought {result.fill_count} @ ${price_dollars:.2f} | "
-                    f"cost=${result.total_cost:.2f} fees=${result.fees:.2f}"
+                    f"BUY ORDER: {ticker} | {size} @ ${price_dollars:.2f} | order_id: {order_id}"
                 )
-                return position
+                return order
         except Exception as e:
-            logger.error(f"Entry order failed for {ticker}: {e}")
+            logger.error(f"Failed to place buy order for {ticker}: {e}")
 
         return None
 
-    def execute_exit(self, ticker: str) -> bool:
-        """Execute sell order to exit position."""
-        position = self.positions.get(ticker)
-        if not position:
-            return False
+    def place_sell_order(self, ticker: str, city: str, size: int) -> Optional[OpenOrder]:
+        """Place a GTC sell order after a buy fills."""
+        if ticker in self.sell_orders:
+            logger.debug(f"Sell order already exists for {ticker}")
+            return None
 
-        book = self.ob_manager.get_book(ticker)
-        if not book:
-            return False
-
-        yes_ask = book.get_best_yes_ask()
-        if yes_ask is None:
-            return False
-
-        price_cents, _ = yes_ask
-        price_dollars = price_cents / 100.0
+        price_dollars = SELL_TARGET / 100.0
 
         try:
-            result = self.api.place_ioc_order_sell(
-                ticker, "YES", price_dollars, position.size
-            )
-            if result.fill_count > 0:
-                # Calculate profit
-                sell_revenue = result.total_cost - result.fees
-                profit = sell_revenue - position.entry_cost
-                logger.info(
-                    f"EXIT: {ticker} | sold {result.fill_count} @ ${price_dollars:.2f} | "
-                    f"profit=${profit:.2f}"
+            order_id = self.api.place_gtc_sell_order(ticker, "YES", price_dollars, size)
+            if order_id:
+                order = OpenOrder(
+                    order_id=order_id,
+                    ticker=ticker,
+                    city=city,
+                    side="YES",
+                    action="sell",
+                    price_cents=SELL_TARGET,
+                    size=size,
+                    placed_time=time.time(),
                 )
-                if result.fill_count >= position.size:
-                    del self.positions[ticker]
-                else:
-                    position.size -= result.fill_count
-                return True
+                self.sell_orders[ticker] = order
+                self.order_id_to_ticker[order_id] = ticker
+                logger.info(
+                    f"SELL ORDER: {ticker} | {size} @ ${price_dollars:.2f} | order_id: {order_id}"
+                )
+                return order
         except Exception as e:
-            logger.error(f"Exit order failed for {ticker}: {e}")
+            logger.error(f"Failed to place sell order for {ticker}: {e}")
 
-        return False
+        return None
+
+    def handle_fill(self, fill_data: dict) -> None:
+        """Handle a fill notification from WebSocket."""
+        order_id = fill_data.get("order_id")
+        ticker = fill_data.get("ticker")
+        action = fill_data.get("action")  # "buy" or "sell"
+        fill_count = fill_data.get("count", 0)
+        yes_price = fill_data.get("yes_price", 0)
+
+        logger.info(
+            f"FILL: {action} {fill_count} {ticker} @ {yes_price}c | order_id: {order_id}"
+        )
+
+        # If this was a buy fill, place the sell order
+        if action == "buy" and ticker in self.buy_orders:
+            buy_order = self.buy_orders[ticker]
+            city = buy_order.city
+
+            # Remove the buy order tracking
+            del self.buy_orders[ticker]
+            if order_id in self.order_id_to_ticker:
+                del self.order_id_to_ticker[order_id]
+
+            # Place the sell order at target price
+            self.place_sell_order(ticker, city, fill_count)
+
+        # If this was a sell fill, we're done with this position
+        elif action == "sell" and ticker in self.sell_orders:
+            sell_order = self.sell_orders[ticker]
+
+            # Calculate profit
+            buy_price_cents = BUY_PRICE
+            sell_price_cents = yes_price
+            profit_cents = (sell_price_cents - buy_price_cents) * fill_count
+            profit_dollars = profit_cents / 100.0
+
+            logger.info(
+                f"POSITION CLOSED: {ticker} | profit: ${profit_dollars:.2f}"
+            )
+
+            # Remove the sell order tracking
+            del self.sell_orders[ticker]
+            if order_id in self.order_id_to_ticker:
+                del self.order_id_to_ticker[order_id]
+
+    def cancel_all_orders(self) -> None:
+        """Cancel all open orders (for shutdown)."""
+        for ticker, order in list(self.buy_orders.items()):
+            try:
+                self.api.cancel_order(order.order_id)
+                del self.buy_orders[ticker]
+            except Exception as e:
+                logger.error(f"Failed to cancel buy order {order.order_id}: {e}")
+
+        for ticker, order in list(self.sell_orders.items()):
+            try:
+                self.api.cancel_order(order.order_id)
+                del self.sell_orders[ticker]
+            except Exception as e:
+                logger.error(f"Failed to cancel sell order {order.order_id}: {e}")
+
+        self.order_id_to_ticker.clear()

@@ -3,8 +3,8 @@ Weather Dip Trading System - Main Entry Point
 
 Monitors Kalshi temperature markets for dip buying opportunities:
 - Looks for contracts that hit 90+ cents YES price after 9 AM local time
-- Buys when current YES ask drops to [10, 15) cents
-- Sells when YES bid reaches 80 cents
+- Places GTC buy order at 55 cents when a contract qualifies
+- Places GTC sell order at 80 cents when buy fills
 """
 
 import asyncio
@@ -14,9 +14,8 @@ import time
 from datetime import datetime
 
 from api import KalshiAPI
-from config import CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD
+from config import CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD, BUY_PRICE, SELL_TARGET
 from models import ContractState
-from orderbook_manager import OrderBookManager
 from strategy import DipStrategy
 from websocket_client import KalshiWebSocket
 
@@ -33,18 +32,16 @@ class WeatherDipTrader:
     def __init__(self):
         self.api = KalshiAPI()
         self.ws_client = KalshiWebSocket(
+            on_fill=self._on_fill,
             on_connect=self._on_ws_connect,
             on_disconnect=self._on_ws_disconnect,
         )
-        self.ob_manager = OrderBookManager(
-            self.ws_client,
-            on_update=self._on_orderbook_update,
-        )
-        self.strategy = DipStrategy(self.api, self.ob_manager)
+        self.strategy = DipStrategy(self.api)
 
         self._running = False
         self._ws_connected = False
         self._last_history_scan = 0.0
+        self._city_markets: dict = {}
 
     def _on_ws_connect(self):
         logger.info("WebSocket connected")
@@ -54,21 +51,9 @@ class WeatherDipTrader:
         logger.warning("WebSocket disconnected")
         self._ws_connected = False
 
-    def _on_orderbook_update(self, ticker: str):
-        """Called when orderbook updates - check signals."""
-        book = self.ob_manager.get_book(ticker)
-        if not book:
-            return
-
-        # Check exit first (higher priority)
-        if self.strategy.check_exit_signal(ticker, book):
-            self.strategy.execute_exit(ticker)
-
-        # Then check entry
-        elif self.strategy.check_entry_signal(ticker, book):
-            city = self._ticker_to_city(ticker)
-            if city:
-                self.strategy.execute_entry(ticker, city)
+    def _on_fill(self, fill_data: dict):
+        """Handle fill notification from WebSocket."""
+        self.strategy.handle_fill(fill_data)
 
     def _ticker_to_city(self, ticker: str) -> str:
         """Extract city from ticker by matching series prefix."""
@@ -104,6 +89,7 @@ class WeatherDipTrader:
     def analyze_historical_prices(self, city_markets: dict, full_refresh: bool = False):
         """
         Analyze each contract's historical max price after 9 AM.
+        Places buy orders for newly qualified contracts.
 
         Args:
             city_markets: Dict of city -> list of market dicts
@@ -114,7 +100,7 @@ class WeatherDipTrader:
         else:
             logger.info("Updating historical data (incremental)...")
 
-        newly_qualified = 0
+        newly_qualified = []
         for city, markets in city_markets.items():
             for market in markets:
                 ticker = market.get("ticker")
@@ -139,7 +125,7 @@ class WeatherDipTrader:
 
                     if qualifies and not was_qualified:
                         self.strategy.tickers_to_monitor.add(ticker)
-                        newly_qualified += 1
+                        newly_qualified.append((ticker, city, max_price))
                         logger.info(f"  QUALIFIED: {ticker} (max: {max_price:.0f}c)")
 
                     time.sleep(0.1)  # rate limit
@@ -147,8 +133,10 @@ class WeatherDipTrader:
                 except Exception as e:
                     logger.error(f"History analysis failed for {ticker}: {e}")
 
-        if newly_qualified > 0:
-            logger.info(f"  {newly_qualified} new contracts qualified")
+        # Place buy orders for newly qualified contracts
+        for ticker, city, _ in newly_qualified:
+            if ticker not in self.strategy.buy_orders and ticker not in self.strategy.sell_orders:
+                self.strategy.place_buy_order(ticker, city)
 
     async def run(self):
         """Main trading loop."""
@@ -156,6 +144,7 @@ class WeatherDipTrader:
 
         logger.info("=" * 60)
         logger.info("Weather Dip Trading System Starting")
+        logger.info(f"Strategy: Buy @ {BUY_PRICE}c, Sell @ {SELL_TARGET}c")
         logger.info("=" * 60)
 
         # Show balance
@@ -166,13 +155,13 @@ class WeatherDipTrader:
             logger.error(f"Failed to get balance: {e}")
 
         # 1. Discover markets
-        city_markets = self.discover_markets()
-        if not city_markets:
+        self._city_markets = self.discover_markets()
+        if not self._city_markets:
             logger.error("No markets found. Exiting.")
             return
 
         # 2. Analyze historical prices (full refresh at startup)
-        self.analyze_historical_prices(city_markets, full_refresh=True)
+        self.analyze_historical_prices(self._city_markets, full_refresh=True)
 
         qualified_count = len(self.strategy.tickers_to_monitor)
         logger.info(f"Monitoring {qualified_count} qualified contracts")
@@ -189,9 +178,9 @@ class WeatherDipTrader:
                 break
             await asyncio.sleep(0.5)
 
-        # Subscribe to qualified tickers
-        if self.strategy.tickers_to_monitor:
-            await self.ws_client.subscribe(list(self.strategy.tickers_to_monitor))
+        # Subscribe to fill notifications
+        if self._ws_connected:
+            await self.ws_client.subscribe_to_fills()
 
         # 4. Main monitoring loop
         logger.info("Entering main monitoring loop...")
@@ -206,29 +195,33 @@ class WeatherDipTrader:
                     self._last_history_scan = now
 
                     # Incremental update (only fetch new trades)
-                    self.analyze_historical_prices(city_markets, full_refresh=False)
-
-                    # Update subscriptions if new contracts qualified
-                    await self.ob_manager.sync_subscriptions(
-                        self.strategy.tickers_to_monitor
-                    )
+                    self.analyze_historical_prices(self._city_markets, full_refresh=False)
 
                 # Log status
-                pos_count = len(self.strategy.positions)
+                buy_count = len(self.strategy.buy_orders)
+                sell_count = len(self.strategy.sell_orders)
                 qualified_count = len(self.strategy.tickers_to_monitor)
-                if pos_count > 0 or qualified_count > 0:
-                    logger.info(f"Positions: {pos_count} | Qualified: {qualified_count}")
-                    for ticker in self.strategy.tickers_to_monitor:
-                        book = self.ob_manager.get_book(ticker)
-                        yes_ask = book.get_best_yes_ask() if book else None
-                        ask_str = f"{yes_ask[0]}c" if yes_ask else "N/A"
-                        logger.info(f"  {ticker}: ask={ask_str}")
 
-                await asyncio.sleep(5)
+                logger.info(
+                    f"Status: {qualified_count} qualified | "
+                    f"{buy_count} buy orders | {sell_count} sell orders"
+                )
+
+                for ticker, order in self.strategy.buy_orders.items():
+                    logger.info(f"  BUY: {ticker} @ {order.price_cents}c x{order.size}")
+
+                for ticker, order in self.strategy.sell_orders.items():
+                    logger.info(f"  SELL: {ticker} @ {order.price_cents}c x{order.size}")
+
+                await asyncio.sleep(30)
 
         except asyncio.CancelledError:
             logger.info("Shutdown requested")
         finally:
+            # Cancel all open orders on shutdown
+            logger.info("Cancelling open orders...")
+            self.strategy.cancel_all_orders()
+
             await self.ws_client.disconnect()
             ws_task.cancel()
             try:

@@ -230,3 +230,65 @@ class KalshiAPI:
         order = result.get("order", {})
         self._log_order_summary(order, "sell", side)
         return self._extract_order_result(order)
+
+    def place_gtc_order(self, ticker: str, side: str, price: float, size: int) -> str:
+        """Place GTC (Good-Til-Canceled) BUY order. Returns order_id."""
+        price_cents = int(price * 100)
+        body = {
+            "ticker": ticker,
+            "action": "buy",
+            "side": side.lower(),
+            "type": "limit",
+            "time_in_force": "gtc",
+            "count": size,
+            "yes_price" if side.upper() == "YES" else "no_price": price_cents,
+        }
+
+        result = self._post("/portfolio/orders", body)
+        order = result.get("order", {})
+        order_id = order.get("order_id", "")
+        logger.info(
+            "GTC BUY placed | %s %d @ $%.2f | order_id: %s",
+            ticker, size, price, order_id
+        )
+        return order_id
+
+    def place_gtc_sell_order(self, ticker: str, side: str, price: float, size: int) -> str:
+        """Place GTC (Good-Til-Canceled) SELL order. Returns order_id."""
+        price_cents = int(price * 100)
+        body = {
+            "ticker": ticker,
+            "action": "sell",
+            "side": side.lower(),
+            "type": "limit",
+            "time_in_force": "gtc",
+            "count": size,
+            "yes_price" if side.upper() == "YES" else "no_price": price_cents,
+        }
+
+        result = self._post("/portfolio/orders", body)
+        order = result.get("order", {})
+        order_id = order.get("order_id", "")
+        logger.info(
+            "GTC SELL placed | %s %d @ $%.2f | order_id: %s",
+            ticker, size, price, order_id
+        )
+        return order_id
+
+    def cancel_order(self, order_id: str) -> bool:
+        """Cancel an open order."""
+        try:
+            self._request("DELETE", f"/portfolio/orders/{order_id}")
+            logger.info("Order cancelled: %s", order_id)
+            return True
+        except Exception as e:
+            logger.error("Failed to cancel order %s: %s", order_id, e)
+            return False
+
+    def get_open_orders(self, ticker: str = None) -> List[dict]:
+        """Get open orders, optionally filtered by ticker."""
+        params = {"status": "resting"}
+        if ticker:
+            params["ticker"] = ticker
+        result = self._get("/portfolio/orders", params)
+        return result.get("orders", [])

@@ -22,7 +22,7 @@ from websocket_client import KalshiWebSocket
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
+    format="%(message)s",
 )
 logger = logging.getLogger(__name__)
 
@@ -218,8 +218,13 @@ class WeatherDipTrader:
                 qualified_count = len(self.strategy.tickers_to_monitor)
                 if pos_count > 0 or qualified_count > 0:
                     logger.info(f"Positions: {pos_count} | Qualified: {qualified_count}")
+                    for ticker in self.strategy.tickers_to_monitor:
+                        book = self.ob_manager.get_book(ticker)
+                        yes_ask = book.get_best_yes_ask() if book else None
+                        ask_str = f"{yes_ask[0]}c" if yes_ask else "N/A"
+                        logger.info(f"  {ticker}: ask={ask_str}")
 
-                await asyncio.sleep(30)
+                await asyncio.sleep(5)
 
         except asyncio.CancelledError:
             logger.info("Shutdown requested")

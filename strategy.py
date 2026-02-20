@@ -97,7 +97,12 @@ class DipStrategy:
         if not cached_trades:
             return 0.0
 
-        max_yes_price = max(t.get("yes_price", 0) for t in cached_trades)
+        # Filter out None/missing prices before computing max
+        prices = [t.get("yes_price") for t in cached_trades if t.get("yes_price") is not None]
+        if not prices:
+            return 0.0
+
+        max_yes_price = max(prices)
         return float(max_yes_price)
 
     def calculate_position_size(self, price_cents: int) -> int:

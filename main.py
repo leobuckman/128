@@ -13,6 +13,7 @@ import logging
 import signal
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from api import KalshiAPI
 from config import CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD, BUY_PRICE, SELL_TARGET
@@ -94,7 +95,7 @@ class WeatherDipTrader:
     def discover_markets(self) -> dict:
         """Fetch all active temperature markets for today."""
         logger.info("Discovering markets for %d cities...", len(CITIES))
-        today_suffix = datetime.now().strftime("%y%b%d").upper()
+        today_suffix = datetime.now(ZoneInfo("America/New_York")).strftime("%y%b%d").upper()
 
         city_markets = {}
         for city, series in CITIES.items():

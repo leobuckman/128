@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
 
 from api import KalshiAPI
+from notifications import notify_trigger, notify_buy_order, notify_fill
 from config import (
     BUY_PRICE,
     SELL_TARGET,
@@ -140,6 +141,9 @@ class DipStrategy:
                     f"TRIGGER: {ticker} hit {yes_ask}c (range: {TRIGGER_PRICE_LOW}-{TRIGGER_PRICE_HIGH}c) - "
                     f"waiting {CANDLE_WAIT_COUNT} candles (~{wait_minutes:.0f} min)"
                 )
+                # Send email notification
+                hist_max = getattr(state, 'hist_max', 0)
+                notify_trigger(ticker, yes_ask, hist_max)
                 return "signal_started"
 
         # Check if we have a pending signal that's ready for confirmation
@@ -193,6 +197,8 @@ class DipStrategy:
                 logger.info(
                     f"BUY ORDER PLACED: {ticker} | {size} @ ${price_dollars:.2f} | order_id: {order_id}"
                 )
+                # Send email notification
+                notify_buy_order(ticker, size, price_dollars, order_id)
                 # Track the pending buy order and anticipated position
                 self.positions[ticker] = {
                     "city": city,
@@ -258,6 +264,10 @@ class DipStrategy:
             f"price={yes_price}c order_id={order_id}"
         )
 
+        # Send notification for buy fills
+        if action == "buy" and ticker:
+            notify_fill(ticker, action, fill_count, yes_price)
+
         # If this was a sell fill, we're done with this position
         if action == "sell" and ticker in self.sell_orders:
             sell_order = self.sell_orders[ticker]
@@ -271,6 +281,8 @@ class DipStrategy:
             logger.info(
                 f"POSITION CLOSED: {ticker} | profit: ${profit_dollars:.2f}"
             )
+            # Send email notification
+            notify_fill(ticker, action, fill_count, yes_price, profit_dollars)
 
             # Remove tracking
             del self.sell_orders[ticker]

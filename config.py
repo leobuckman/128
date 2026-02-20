@@ -3,6 +3,11 @@ Configuration for Kalshi weather dip trading strategy.
 """
 
 import math
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # Strategy parameters
 # Trigger: price hits 50-55c after running max was 90-95c
@@ -34,6 +39,11 @@ WS_MAX_RECONNECT_DELAY = 60.0
 # Orderbook cache settings
 ORDERBOOK_STALE_THRESHOLD = 30.0
 REST_RESYNC_INTERVAL = 30.0
+
+# Email notifications (Gmail SMTP)
+GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS", "")
+GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
+NOTIFICATION_EMAIL = "leo.s.buckman@gmail.com"
 
 # City to series ticker mapping
 CITIES = {

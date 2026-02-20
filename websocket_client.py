@@ -92,7 +92,7 @@ class KalshiWebSocket:
     async def connect(self) -> None:
         """Establish WebSocket connection with authentication."""
         headers = self._get_auth_headers()
-        self._ws = await websockets.connect(WS_URL, extra_headers=headers)
+        self._ws = await websockets.connect(WS_URL, additional_headers=headers)
         self._running = True
         self._reconnect_delay = WS_RECONNECT_DELAY
         logger.info("WebSocket connected to %s", WS_URL)

@@ -35,13 +35,16 @@ class KalshiWebSocket:
         on_disconnect: Optional[Callable[[], None]] = None,
     ):
         self.api_key = os.environ.get("API_KEY")
-        private_key_path = os.environ.get("PRIVATE_KEY_PATH", "private_key.pem")
+        private_key_content = os.environ.get("PRIVATE_KEY_CONTENT")
 
         if not self.api_key:
             raise ValueError("API_KEY not found in environment")
+        if not private_key_content:
+            raise ValueError("PRIVATE_KEY_CONTENT not found in environment")
 
-        with open(private_key_path, "rb") as f:
-            self.private_key = serialization.load_pem_private_key(f.read(), password=None)
+        self.private_key = serialization.load_pem_private_key(
+            private_key_content.encode("utf-8"), password=None
+        )
 
         self.on_snapshot = on_snapshot
         self.on_delta = on_delta

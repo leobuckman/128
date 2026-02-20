@@ -18,8 +18,7 @@ from config import (
     MAX_HIGH_THRESHOLD_HIGH,
     MAX_TRADE_COST,
     CITY_TIMEZONES,
-    TRIGGER_PRICE_LOW,
-    TRIGGER_PRICE_HIGH,
+    TRIGGER_PRICE,
     CONFIRM_THRESHOLD,
     CANDLE_WAIT_COUNT,
     CANDLE_DURATION_SECONDS,
@@ -134,16 +133,16 @@ class DipStrategy:
             return None
 
         now = time.time()
-        # Trigger when price is in 50-55c range
-        price_in_trigger_range = TRIGGER_PRICE_LOW <= yes_ask <= TRIGGER_PRICE_HIGH
+        # Trigger when price is under 55c
+        price_qualifies = yes_ask < TRIGGER_PRICE
 
-        if price_in_trigger_range:
+        if price_qualifies:
             if ticker not in self.pending_signals:
                 # Start the candle wait timer
                 self.pending_signals[ticker] = (now, yes_ask)
                 wait_minutes = WAIT_SECONDS / 60
                 logger.info(
-                    f"TRIGGER: {ticker} hit {yes_ask}c (range: {TRIGGER_PRICE_LOW}-{TRIGGER_PRICE_HIGH}c) - "
+                    f"TRIGGER: {ticker} hit {yes_ask}c (under {TRIGGER_PRICE}c) - "
                     f"waiting {CANDLE_WAIT_COUNT} candles (~{wait_minutes:.0f} min)"
                 )
                 # Send email notification

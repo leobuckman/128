@@ -10,9 +10,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Strategy parameters
-# Trigger: price hits 50-55c after running max was 90-95c
-TRIGGER_PRICE_LOW = 50   # cents - lower bound of trigger range
-TRIGGER_PRICE_HIGH = 55  # cents - upper bound of trigger range (limit order price)
+# Trigger: price drops under 55c after running max was 90-95c
+TRIGGER_PRICE = 60       # cents - trigger when price is under this
 BUY_PRICE = 55           # cents - limit buy order price (same as trigger high)
 SELL_TARGET = 90         # cents - GTC sell order price
 

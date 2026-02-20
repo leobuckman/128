@@ -92,6 +92,13 @@ class WeatherDipTrader:
                 return city
         return None
 
+    def _ticker_to_bucket(self, ticker: str) -> str:
+        """Extract temperature bucket from ticker (e.g., 'T42' from 'KXHIGHCHI-25FEB20-T42')."""
+        parts = ticker.split("-")
+        if len(parts) >= 3:
+            return parts[-1]
+        return "?"
+
     def discover_markets(self) -> dict:
         """Fetch all active temperature markets for today."""
         logger.info("Discovering markets for %d cities...", len(CITIES))
@@ -231,39 +238,42 @@ class WeatherDipTrader:
                 # Check pending signals that might be ready
                 self.strategy.check_pending_signals()
 
-                # Log status with current prices
-                pending_count = len(self.strategy.pending_signals)
-                sell_count = len(self.strategy.sell_orders)
-                position_count = len(self.strategy.positions)
-                qualified_count = len(self.strategy.tickers_to_monitor)
-
-                logger.info(
-                    f"Status: {qualified_count} qualified | "
-                    f"{pending_count} pending | {position_count} positions | {sell_count} sell orders"
-                )
-
-                # Show pending signals with countdown
+                # Get pending signal statuses
                 pending_status = self.strategy.get_pending_signal_status()
-                for ticker, remaining in pending_status.items():
-                    logger.info(f"  PENDING: {ticker:<26} | {remaining:.1f}s remaining")
 
-                # Show positions waiting for sell
-                for ticker, pos in self.strategy.positions.items():
+                # Log status for each monitored contract
+                logger.info("-" * 50)
+                for ticker in sorted(self.strategy.tickers_to_monitor):
+                    city = self._ticker_to_city(ticker) or "?"
+                    bucket = self._ticker_to_bucket(ticker)
+
+                    # Get current ask price from orderbook or API
+                    current_ask = None
+                    book = self.ob_manager.get_book(ticker)
+                    if book:
+                        yes_ask = book.get_best_yes_ask()
+                        if yes_ask:
+                            current_ask = yes_ask[0]
+
+                    if current_ask is None:
+                        try:
+                            market = self.api.get_market(ticker)
+                            current_ask = market.get("market", {}).get("yes_ask", 0)
+                        except Exception:
+                            current_ask = 0
+
+                    # Determine status
+                    if ticker in self.strategy.sell_orders:
+                        status = "waiting to sell"
+                    elif ticker in pending_status:
+                        remaining = pending_status[ticker]
+                        status = f"pending ({remaining:.0f}s)"
+                    else:
+                        status = "monitoring"
+
                     logger.info(
-                        f"  POSITION: {ticker:<26} | entry: {pos['entry_price']}c | x{pos['size']}"
+                        f"{city:<12} | {bucket:<6} | ask: {current_ask:>3}c | {status}"
                     )
-
-                # Show sell orders with current bid
-                for ticker, order in self.strategy.sell_orders.items():
-                    try:
-                        market = self.api.get_market(ticker)
-                        yes_bid = market.get("market", {}).get("yes_bid", 0)
-                        logger.info(
-                            f"  SELL: {ticker:<26} | order: {order.price_cents:>3}c | "
-                            f"bid: {yes_bid:>3}c | x{order.size}"
-                        )
-                    except Exception:
-                        logger.info(f"  SELL: {ticker:<26} | order: {order.price_cents:>3}c | x{order.size}")
 
                 await asyncio.sleep(10)
 

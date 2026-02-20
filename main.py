@@ -2,10 +2,10 @@
 Weather Dip Trading System - Main Entry Point
 
 Monitors Kalshi temperature markets for dip buying opportunities:
-- Looks for contracts that hit 90+ cents YES price after 9 AM local time
-- Monitors orderbook for price drops to target (55 cents)
-- Waits 15 seconds for price stability before buying
-- Places GTC sell order at 80 cents after buy fills
+1. TRIGGER: Price hits 50-55c after running max was 90-95c
+2. WAIT: 10 candles (~10-15 minutes)
+3. CONFIRM: Price still >= 35c? → Place limit buy at 55c
+4. EXIT: Immediately place sell limit at 90c
 """
 
 import asyncio
@@ -16,7 +16,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from api import KalshiAPI
-from config import CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD, BUY_PRICE, SELL_TARGET
+from config import (
+    CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD, BUY_PRICE, SELL_TARGET,
+    TRIGGER_PRICE_LOW, TRIGGER_PRICE_HIGH, CONFIRM_THRESHOLD, CANDLE_WAIT_COUNT
+)
 from models import ContractState
 from orderbook_manager import OrderBookManager
 from strategy import DipStrategy
@@ -173,7 +176,9 @@ class WeatherDipTrader:
 
         logger.info("=" * 60)
         logger.info("Weather Dip Trading System Starting")
-        logger.info(f"Strategy: Buy @ {BUY_PRICE}c (after 15s stability), Sell @ {SELL_TARGET}c")
+        logger.info(f"Strategy: Trigger {TRIGGER_PRICE_LOW}-{TRIGGER_PRICE_HIGH}c → "
+                    f"Wait {CANDLE_WAIT_COUNT} candles → Confirm >= {CONFIRM_THRESHOLD}c → "
+                    f"Buy @ {BUY_PRICE}c, Sell @ {SELL_TARGET}c")
         logger.info("=" * 60)
 
         # Show balance
@@ -267,7 +272,8 @@ class WeatherDipTrader:
                         status = "waiting to sell"
                     elif ticker in pending_status:
                         remaining = pending_status[ticker]
-                        status = f"pending ({remaining:.0f}s)"
+                        remaining_min = remaining / 60
+                        status = f"pending ({remaining_min:.1f}m)"
                     else:
                         status = "monitoring"
 

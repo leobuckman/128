@@ -5,9 +5,24 @@ Configuration for Kalshi weather dip trading strategy.
 import math
 
 # Strategy parameters
-BUY_PRICE = 55          # cents - GTC buy order price
-SELL_TARGET = 80        # cents - GTC sell order price
-MAX_HIGH_THRESHOLD = 90 # cents - historical max YES price required to qualify
+# Trigger: price hits 50-55c after running max was 90-95c
+TRIGGER_PRICE_LOW = 50   # cents - lower bound of trigger range
+TRIGGER_PRICE_HIGH = 55  # cents - upper bound of trigger range (limit order price)
+BUY_PRICE = 55           # cents - limit buy order price (same as trigger high)
+SELL_TARGET = 90         # cents - GTC sell order price
+
+# Qualification: running max must be in this range
+MAX_HIGH_THRESHOLD_LOW = 90   # cents - min historical max to qualify
+MAX_HIGH_THRESHOLD_HIGH = 99  # cents - max historical max to qualify
+MAX_HIGH_THRESHOLD = 90       # cents - kept for compatibility (uses low bound)
+
+# Confirmation: price must be >= this after waiting
+CONFIRM_THRESHOLD = 35   # cents - minimum price to confirm entry
+
+# Wait period: 10 candles (~10-15 minutes)
+CANDLE_WAIT_COUNT = 10   # number of candles to wait before confirmation
+CANDLE_DURATION_SECONDS = 60  # approximate seconds per candle (1 minute candles)
+
 MAX_TRADE_COST = 5.0    # dollars - max spend per trade
 HISTORY_REFRESH_INTERVAL = 60   # seconds between incremental history updates
 

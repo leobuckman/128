@@ -13,16 +13,22 @@ from config import (
     BUY_PRICE,
     SELL_TARGET,
     MAX_HIGH_THRESHOLD,
+    MAX_HIGH_THRESHOLD_LOW,
+    MAX_HIGH_THRESHOLD_HIGH,
     MAX_TRADE_COST,
     CITY_TIMEZONES,
+    TRIGGER_PRICE_LOW,
+    TRIGGER_PRICE_HIGH,
+    CONFIRM_THRESHOLD,
+    CANDLE_WAIT_COUNT,
+    CANDLE_DURATION_SECONDS,
 )
 from models import ContractState, OpenOrder
 
 logger = logging.getLogger(__name__)
 
-# Price stability settings
-STABILITY_WAIT_SECONDS = 15
-PRICE_TOLERANCE_PERCENT = 0.10  # 10%
+# Wait period: 10 candles (~10-15 minutes)
+WAIT_SECONDS = CANDLE_WAIT_COUNT * CANDLE_DURATION_SECONDS
 
 
 class DipStrategy:
@@ -104,7 +110,11 @@ class DipStrategy:
         Handle orderbook update. Returns action taken if any.
 
         Called when orderbook updates via WebSocket.
-        Implements the 15-second stability check before buying.
+        New strategy:
+        1. TRIGGER: Price hits 50-55c after running max was 90-95c
+        2. WAIT: 10 candles (~10-15 minutes)
+        3. CONFIRM: Price still >= 35c? → Enter at limit buy order at 55c
+        4. EXIT: Immediately place sell limit at 90c
         """
         if ticker not in self.tickers_to_monitor:
             return None
@@ -113,60 +123,56 @@ class DipStrategy:
         if ticker in self.positions or ticker in self.sell_orders:
             return None
 
-        # Check if we already hold a position
         state = self.contract_states.get(ticker)
         if not state:
             return None
 
         now = time.time()
-        price_in_range = yes_ask <= BUY_PRICE
+        # Trigger when price is in 50-55c range
+        price_in_trigger_range = TRIGGER_PRICE_LOW <= yes_ask <= TRIGGER_PRICE_HIGH
 
-        if price_in_range:
+        if price_in_trigger_range:
             if ticker not in self.pending_signals:
-                # Start the stability timer
+                # Start the candle wait timer
                 self.pending_signals[ticker] = (now, yes_ask)
+                wait_minutes = WAIT_SECONDS / 60
                 logger.info(
-                    f"SIGNAL: {ticker} hit {yes_ask}c (target: {BUY_PRICE}c) - "
-                    f"waiting {STABILITY_WAIT_SECONDS}s for stability"
+                    f"TRIGGER: {ticker} hit {yes_ask}c (range: {TRIGGER_PRICE_LOW}-{TRIGGER_PRICE_HIGH}c) - "
+                    f"waiting {CANDLE_WAIT_COUNT} candles (~{wait_minutes:.0f} min)"
                 )
                 return "signal_started"
-            else:
-                # Check if enough time has passed
-                trigger_time, trigger_price = self.pending_signals[ticker]
-                elapsed = now - trigger_time
 
-                if elapsed >= STABILITY_WAIT_SECONDS:
-                    # Check if price is still within tolerance
-                    lower_bound = BUY_PRICE * (1 - PRICE_TOLERANCE_PERCENT)
-                    upper_bound = BUY_PRICE * (1 + PRICE_TOLERANCE_PERCENT)
+        # Check if we have a pending signal that's ready for confirmation
+        if ticker in self.pending_signals:
+            trigger_time, trigger_price = self.pending_signals[ticker]
+            elapsed = now - trigger_time
 
-                    if lower_bound <= yes_ask <= upper_bound:
-                        # Price is stable - execute buy
-                        logger.info(
-                            f"STABLE: {ticker} at {yes_ask}c after {elapsed:.1f}s - executing buy"
-                        )
-                        del self.pending_signals[ticker]
-                        self.execute_buy(ticker, state.city, yes_ask)
-                        return "buy_executed"
-                    else:
-                        # Price moved too much - reset timer
-                        logger.info(
-                            f"UNSTABLE: {ticker} price {yes_ask}c outside tolerance "
-                            f"[{lower_bound:.0f}c-{upper_bound:.0f}c] - resetting"
-                        )
-                        del self.pending_signals[ticker]
-                        return "signal_reset"
-        else:
-            # Price moved out of range - cancel pending signal
-            if ticker in self.pending_signals:
-                logger.info(f"CANCELLED: {ticker} price {yes_ask}c above target {BUY_PRICE}c")
-                del self.pending_signals[ticker]
-                return "signal_cancelled"
+            if elapsed >= WAIT_SECONDS:
+                # Candle wait complete - check confirmation
+                if yes_ask >= CONFIRM_THRESHOLD:
+                    # Price confirmed >= 35c - execute limit buy at trigger price
+                    logger.info(
+                        f"CONFIRMED: {ticker} at {yes_ask}c >= {CONFIRM_THRESHOLD}c after "
+                        f"{elapsed/60:.1f} min - placing limit buy at {BUY_PRICE}c"
+                    )
+                    del self.pending_signals[ticker]
+                    self.execute_buy(ticker, state.city, BUY_PRICE)
+                    return "buy_executed"
+                else:
+                    # Price dropped below confirmation threshold - cancel
+                    logger.info(
+                        f"REJECTED: {ticker} price {yes_ask}c < {CONFIRM_THRESHOLD}c - signal cancelled"
+                    )
+                    del self.pending_signals[ticker]
+                    return "signal_cancelled"
 
         return None
 
-    def execute_buy(self, ticker: str, city: str, current_price: int) -> bool:
-        """Execute an IOC buy order at the current price."""
+    def execute_buy(self, ticker: str, city: str, limit_price: int) -> bool:
+        """
+        Place a GTC limit buy order at the specified price.
+        Also places a sell order at SELL_TARGET immediately.
+        """
         # Check if we already hold a position
         try:
             positions = self.api.get_positions()
@@ -177,30 +183,31 @@ class DipStrategy:
         except Exception as e:
             logger.warning(f"Failed to check positions for {ticker}: {e}")
 
-        size = self.calculate_position_size(current_price)
-        price_dollars = current_price / 100.0
+        size = self.calculate_position_size(limit_price)
+        price_dollars = limit_price / 100.0
 
         try:
-            result = self.api.place_ioc_order(ticker, "YES", price_dollars, size)
-            if result.fill_count > 0:
+            # Place GTC limit buy order at trigger price
+            order_id = self.api.place_gtc_order(ticker, "YES", price_dollars, size)
+            if order_id:
                 logger.info(
-                    f"BUY FILLED: {ticker} | {result.fill_count} @ ${price_dollars:.2f} | "
-                    f"cost: ${result.total_cost:.2f} | fees: ${result.fees:.2f}"
+                    f"BUY ORDER PLACED: {ticker} | {size} @ ${price_dollars:.2f} | order_id: {order_id}"
                 )
-                # Track position and immediately place sell order
+                # Track the pending buy order and anticipated position
                 self.positions[ticker] = {
                     "city": city,
-                    "size": result.fill_count,
-                    "entry_price": current_price,
+                    "size": size,
+                    "entry_price": limit_price,
+                    "buy_order_id": order_id,
                 }
-                # Place sell order immediately
-                self.place_sell_order(ticker, city, result.fill_count)
+                # Place sell order immediately at SELL_TARGET (90c)
+                self.place_sell_order(ticker, city, size)
                 return True
             else:
-                logger.warning(f"BUY NOT FILLED: {ticker} - order did not fill")
+                logger.warning(f"BUY ORDER FAILED: {ticker} - no order_id returned")
                 return False
         except Exception as e:
-            logger.error(f"Failed to execute buy for {ticker}: {e}")
+            logger.error(f"Failed to place buy order for {ticker}: {e}")
             return False
 
     def place_sell_order(self, ticker: str, city: str, size: int) -> Optional[OpenOrder]:
@@ -281,8 +288,8 @@ class DipStrategy:
             trigger_time, trigger_price = self.pending_signals[ticker]
             elapsed = now - trigger_time
 
-            if elapsed >= STABILITY_WAIT_SECONDS:
-                # Need to fetch current price
+            if elapsed >= WAIT_SECONDS:
+                # Need to fetch current price for confirmation check
                 try:
                     market = self.api.get_market(ticker)
                     yes_ask = market.get("market", {}).get("yes_ask", 0)
@@ -301,7 +308,7 @@ class DipStrategy:
         now = time.time()
         status = {}
         for ticker, (trigger_time, _) in self.pending_signals.items():
-            remaining = STABILITY_WAIT_SECONDS - (now - trigger_time)
+            remaining = WAIT_SECONDS - (now - trigger_time)
             status[ticker] = max(0, remaining)
         return status
 

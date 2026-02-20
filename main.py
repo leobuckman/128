@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from api import KalshiAPI
 from config import (
     CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD, BUY_PRICE, SELL_TARGET,
-    TRIGGER_PRICE_LOW, TRIGGER_PRICE_HIGH, CONFIRM_THRESHOLD, CANDLE_WAIT_COUNT
+    TRIGGER_PRICE, CONFIRM_THRESHOLD, CANDLE_WAIT_COUNT
 )
 from models import ContractState
 from orderbook_manager import OrderBookManager
@@ -176,7 +176,7 @@ class WeatherDipTrader:
 
         logger.info("=" * 60)
         logger.info("Weather Dip Trading System Starting")
-        logger.info(f"Strategy: Trigger {TRIGGER_PRICE_LOW}-{TRIGGER_PRICE_HIGH}c → "
+        logger.info(f"Strategy: Trigger < {TRIGGER_PRICE}c → "
                     f"Wait {CANDLE_WAIT_COUNT} candles → Confirm >= {CONFIRM_THRESHOLD}c → "
                     f"Buy @ {BUY_PRICE}c, Sell @ {SELL_TARGET}c")
         logger.info("=" * 60)

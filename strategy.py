@@ -122,20 +122,23 @@ class DipStrategy:
         size = self.calculate_position_size(BUY_PRICE)
         price_dollars = BUY_PRICE / 100.0
 
+        # Mark as pending BEFORE API call to prevent race conditions
+        placeholder = OpenOrder(
+            order_id="pending",
+            ticker=ticker,
+            city=city,
+            side="YES",
+            action="buy",
+            price_cents=BUY_PRICE,
+            size=size,
+            placed_time=time.time(),
+        )
+        self.buy_orders[ticker] = placeholder
+
         try:
             order_id = self.api.place_gtc_order(ticker, "YES", price_dollars, size)
             if order_id:
-                order = OpenOrder(
-                    order_id=order_id,
-                    ticker=ticker,
-                    city=city,
-                    side="YES",
-                    action="buy",
-                    price_cents=BUY_PRICE,
-                    size=size,
-                    placed_time=time.time(),
-                )
-                self.buy_orders[ticker] = order
+                placeholder.order_id = order_id
                 self.order_id_to_ticker[order_id] = ticker
                 logger.info(
                     f"BUY ORDER PLACED: {ticker} | {size} @ ${price_dollars:.2f} | order_id: {order_id}"
@@ -143,9 +146,13 @@ class DipStrategy:
                 notify_buy_order(ticker, size, price_dollars, order_id)
                 return True
             else:
+                # Remove placeholder on failure
+                del self.buy_orders[ticker]
                 logger.warning(f"BUY ORDER FAILED: {ticker} - no order_id returned")
                 return False
         except Exception as e:
+            # Remove placeholder on failure
+            del self.buy_orders[ticker]
             logger.error(f"Failed to place buy order for {ticker}: {e}")
             return False
 
@@ -157,29 +164,38 @@ class DipStrategy:
 
         price_dollars = SELL_TARGET / 100.0
 
+        # Mark as pending BEFORE API call to prevent race conditions
+        placeholder = OpenOrder(
+            order_id="pending",
+            ticker=ticker,
+            city=city,
+            side="YES",
+            action="sell",
+            price_cents=SELL_TARGET,
+            size=size,
+            placed_time=time.time(),
+        )
+        self.sell_orders[ticker] = placeholder
+
         try:
             order_id = self.api.place_gtc_sell_order(ticker, "YES", price_dollars, size)
             if order_id:
-                order = OpenOrder(
-                    order_id=order_id,
-                    ticker=ticker,
-                    city=city,
-                    side="YES",
-                    action="sell",
-                    price_cents=SELL_TARGET,
-                    size=size,
-                    placed_time=time.time(),
-                )
-                self.sell_orders[ticker] = order
+                placeholder.order_id = order_id
                 self.order_id_to_ticker[order_id] = ticker
                 logger.info(
                     f"SELL ORDER PLACED: {ticker} | {size} @ ${price_dollars:.2f} | order_id: {order_id}"
                 )
-                return order
+                return placeholder
+            else:
+                # Remove placeholder on failure
+                del self.sell_orders[ticker]
+                logger.warning(f"SELL ORDER FAILED: {ticker} - no order_id returned")
+                return None
         except Exception as e:
+            # Remove placeholder on failure
+            del self.sell_orders[ticker]
             logger.error(f"Failed to place sell order for {ticker}: {e}")
-
-        return None
+            return None
 
     def handle_fill(self, fill_data: dict) -> None:
         """Handle a fill notification from WebSocket."""

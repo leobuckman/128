@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from api import KalshiAPI
 from config import (
     CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD, BUY_PRICE, SELL_TARGET,
+    BUY_ZONE_MIN, BUY_ZONE_MAX,
 )
 from models import ContractState
 from strategy import DipStrategy
@@ -129,12 +130,19 @@ class WeatherDipTrader:
                     self.strategy.contract_states[ticker] = state
 
                     if qualifies and not was_qualified:
+                        # Check current ask before adding to monitoring
+                        try:
+                            market_data = self.api.get_market(ticker)
+                            current_ask = market_data.get("market", {}).get("yes_ask", 0)
+                            if current_ask > 0 and current_ask < BUY_ZONE_MIN:
+                                logger.info(f"  SKIPPED: {ticker} (ask={current_ask}c < {BUY_ZONE_MIN}c, already crashing)")
+                                continue
+                        except Exception:
+                            pass  # If we can't get ask, still add to monitoring
+
                         self.strategy.tickers_to_monitor.add(ticker)
                         newly_qualified.append((ticker, city, max_price))
-                        logger.info(f"  QUALIFIED: {ticker} (max: {max_price:.0f}c)")
-
-                        # Place resting buy order immediately
-                        self.strategy.place_buy_order_for_qualified(ticker, city)
+                        logger.info(f"  QUALIFIED: {ticker} (max: {max_price:.0f}c) - monitoring for buy zone")
 
                     time.sleep(0.1)  # rate limit
 
@@ -205,7 +213,7 @@ class WeatherDipTrader:
                         self._city_markets, full_refresh=False
                     )
 
-                # Log status
+                # Log status and check for crashes
                 logger.info("-" * 50)
                 for ticker in sorted(self.strategy.tickers_to_monitor):
                     city = self._ticker_to_city(ticker) or "?"
@@ -220,6 +228,7 @@ class WeatherDipTrader:
                         status = "qualified"
 
                     # Get current ask price
+                    ask_cents = 0
                     try:
                         market = self.api.get_market(ticker)
                         ask_cents = market.get("market", {}).get("yes_ask", 0)
@@ -227,9 +236,57 @@ class WeatherDipTrader:
                     except Exception:
                         ask_str = "A--"
 
+                    # Buy zone logic: only have orders resting when ask is in safe zone
+                    if ask_cents > 0:
+                        if ask_cents < BUY_ZONE_MIN:
+                            # Market crashing - cancel any order and stop monitoring
+                            if ticker in self.strategy.buy_orders:
+                                buy_order = self.strategy.buy_orders[ticker]
+                                logger.warning(
+                                    f"CRASH: {ticker} ask={ask_cents}c < {BUY_ZONE_MIN}c, "
+                                    f"cancelling order and removing from monitoring"
+                                )
+                                try:
+                                    self.api.cancel_order(buy_order.order_id)
+                                    del self.strategy.buy_orders[ticker]
+                                    if buy_order.order_id in self.strategy.order_id_to_ticker:
+                                        del self.strategy.order_id_to_ticker[buy_order.order_id]
+                                except Exception as e:
+                                    logger.error(f"Failed to cancel order: {e}")
+                            # Remove from monitoring entirely
+                            self.strategy.tickers_to_monitor.discard(ticker)
+                            status = "REMOVED (crash)"
+
+                        elif ask_cents > BUY_ZONE_MAX:
+                            # Ask too high - cancel any order, keep monitoring for dip
+                            if ticker in self.strategy.buy_orders:
+                                buy_order = self.strategy.buy_orders[ticker]
+                                logger.info(
+                                    f"ASK HIGH: {ticker} ask={ask_cents}c > {BUY_ZONE_MAX}c, "
+                                    f"cancelling order, waiting for dip"
+                                )
+                                try:
+                                    self.api.cancel_order(buy_order.order_id)
+                                    del self.strategy.buy_orders[ticker]
+                                    if buy_order.order_id in self.strategy.order_id_to_ticker:
+                                        del self.strategy.order_id_to_ticker[buy_order.order_id]
+                                except Exception as e:
+                                    logger.error(f"Failed to cancel order: {e}")
+                            status = "waiting for dip"
+
+                        else:
+                            # Ask in buy zone [50-60] - place order if we don't have one
+                            if ticker not in self.strategy.buy_orders and ticker not in self.strategy.sell_orders:
+                                logger.info(
+                                    f"BUY ZONE: {ticker} ask={ask_cents}c in [{BUY_ZONE_MIN}-{BUY_ZONE_MAX}]c, "
+                                    f"placing buy order"
+                                )
+                                self.strategy.place_buy_order_for_qualified(ticker, city)
+                                status = "buy order resting"
+
                     logger.info(f"{city:<12} | {bucket:<6} | {ask_str:<5} | {status}")
 
-                await asyncio.sleep(10)
+                await asyncio.sleep(3)  # Check frequently for crash protection
 
         except asyncio.CancelledError:
             logger.info("Shutdown requested")

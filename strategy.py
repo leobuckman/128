@@ -104,10 +104,47 @@ class DipStrategy:
         Place a resting GTC buy order at BUY_PRICE for a newly qualified ticker.
         Called when a contract first qualifies (historical max >= 90c).
         """
-        # Skip if we already have a buy or sell order for this ticker
+        # Skip if we already have a buy or sell order for this ticker (local tracking)
         if ticker in self.buy_orders or ticker in self.sell_orders:
-            logger.debug(f"Already have order for {ticker}, skipping")
+            logger.debug(f"Already tracking order for {ticker}, skipping")
             return False
+
+        # Check Kalshi for existing open orders on this ticker
+        try:
+            open_orders = self.api.get_open_orders(ticker)
+            if open_orders:
+                logger.info(f"Already have {len(open_orders)} open order(s) on Kalshi for {ticker}, skipping")
+                # Add to local tracking so status displays correctly
+                for order in open_orders:
+                    order_id = order.get("order_id", "")
+                    action = order.get("action", "")
+                    if action == "buy" and ticker not in self.buy_orders:
+                        self.buy_orders[ticker] = OpenOrder(
+                            order_id=order_id,
+                            ticker=ticker,
+                            city=city,
+                            side="YES",
+                            action="buy",
+                            price_cents=order.get("yes_price", BUY_PRICE),
+                            size=order.get("remaining_count", 0),
+                            placed_time=time.time(),
+                        )
+                        self.order_id_to_ticker[order_id] = ticker
+                    elif action == "sell" and ticker not in self.sell_orders:
+                        self.sell_orders[ticker] = OpenOrder(
+                            order_id=order_id,
+                            ticker=ticker,
+                            city=city,
+                            side="YES",
+                            action="sell",
+                            price_cents=order.get("yes_price", SELL_TARGET),
+                            size=order.get("remaining_count", 0),
+                            placed_time=time.time(),
+                        )
+                        self.order_id_to_ticker[order_id] = ticker
+                return False
+        except Exception as e:
+            logger.warning(f"Failed to check open orders for {ticker}: {e}")
 
         # Check if we already hold a position
         try:
@@ -161,6 +198,30 @@ class DipStrategy:
         if ticker in self.sell_orders:
             logger.debug(f"Sell order already exists for {ticker}")
             return None
+
+        # Check Kalshi for existing sell orders on this ticker
+        try:
+            open_orders = self.api.get_open_orders(ticker)
+            sell_orders = [o for o in open_orders if o.get("action") == "sell"]
+            if sell_orders:
+                logger.info(f"Already have sell order on Kalshi for {ticker}, skipping")
+                # Add to local tracking so status displays correctly
+                order = sell_orders[0]
+                order_id = order.get("order_id", "")
+                self.sell_orders[ticker] = OpenOrder(
+                    order_id=order_id,
+                    ticker=ticker,
+                    city=city,
+                    side="YES",
+                    action="sell",
+                    price_cents=order.get("yes_price", SELL_TARGET),
+                    size=order.get("remaining_count", 0),
+                    placed_time=time.time(),
+                )
+                self.order_id_to_ticker[order_id] = ticker
+                return None
+        except Exception as e:
+            logger.warning(f"Failed to check open orders for {ticker}: {e}")
 
         price_dollars = SELL_TARGET / 100.0
 

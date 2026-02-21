@@ -249,12 +249,7 @@ class KalshiAPI:
 
         result = self._post("/portfolio/orders", body)
         order = result.get("order", {})
-        order_id = order.get("order_id", "")
-        logger.info(
-            "GTC BUY placed | %s %d @ $%.2f | order_id: %s",
-            ticker, size, price, order_id
-        )
-        return order_id
+        return order.get("order_id", "")
 
     def place_gtc_sell_order(self, ticker: str, side: str, price: float, size: int) -> str:
         """Place GTC (Good-Til-Canceled) SELL order. Returns order_id."""
@@ -271,12 +266,7 @@ class KalshiAPI:
 
         result = self._post("/portfolio/orders", body)
         order = result.get("order", {})
-        order_id = order.get("order_id", "")
-        logger.info(
-            "GTC SELL placed | %s %d @ $%.2f | order_id: %s",
-            ticker, size, price, order_id
-        )
-        return order_id
+        return order.get("order_id", "")
 
     def cancel_order(self, order_id: str) -> bool:
         """Cancel an open order."""

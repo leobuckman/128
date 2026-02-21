@@ -1,90 +1,75 @@
 """
-Email notifications via Gmail SMTP for trade alerts.
+Discord webhook notifications for trade alerts.
 """
 
 import logging
-import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+import threading
+import urllib.request
+import json
 
-from config import GMAIL_ADDRESS, GMAIL_APP_PASSWORD, NOTIFICATION_EMAIL
+from config import DISCORD_WEBHOOK_URL
 
 logger = logging.getLogger(__name__)
 
 
-def send_email(subject: str, body: str) -> bool:
-    """
-    Send an email notification via Gmail SMTP.
-
-    Args:
-        subject: Email subject line
-        body: Plain text email body
-
-    Returns:
-        True if sent successfully, False otherwise
-    """
-    if not GMAIL_ADDRESS or not GMAIL_APP_PASSWORD:
-        logger.warning("Gmail credentials not configured, skipping email notification")
+def _send_discord_sync(content: str) -> bool:
+    """Send a message to Discord webhook."""
+    if not DISCORD_WEBHOOK_URL:
+        logger.debug("Discord webhook not configured, skipping notification")
         return False
 
-    msg = MIMEMultipart()
-    msg["From"] = GMAIL_ADDRESS
-    msg["To"] = NOTIFICATION_EMAIL
-    msg["Subject"] = f"[WeatherDip] {subject}"
-    msg.attach(MIMEText(body, "plain"))
+    data = json.dumps({"content": content}).encode("utf-8")
+    req = urllib.request.Request(
+        DISCORD_WEBHOOK_URL,
+        data=data,
+        headers={"Content-Type": "application/json"},
+    )
 
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-            server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
-            server.sendmail(GMAIL_ADDRESS, NOTIFICATION_EMAIL, msg.as_string())
-        logger.info(f"Email sent: {subject}")
-        return True
+        with urllib.request.urlopen(req, timeout=10) as response:
+            if response.status in (200, 204):
+                logger.info("Discord notification sent")
+                return True
     except Exception as e:
-        logger.error(f"Failed to send email: {e}")
-        return False
+        logger.debug(f"Discord notification failed: {e}")
+    return False
+
+
+def send_notification(content: str) -> None:
+    """Send a notification in a background thread (non-blocking)."""
+    thread = threading.Thread(target=_send_discord_sync, args=(content,), daemon=True)
+    thread.start()
 
 
 def notify_trigger(ticker: str, price: int, hist_max: float) -> None:
     """Notify when a market enters the trigger zone."""
-    send_email(
-        f"TRIGGER: {ticker}",
-        f"Market entered trigger zone!\n\n"
-        f"Ticker: {ticker}\n"
-        f"Current Price: {price}¢\n"
-        f"Historical Max: {hist_max:.0f}¢\n\n"
-        f"Waiting for confirmation period before executing trade."
+    send_notification(
+        f"**TRIGGER: {ticker}**\n"
+        f"Price: {price}¢ (under threshold)\n"
+        f"Historical Max: {hist_max:.0f}¢\n"
+        f"Waiting for confirmation..."
     )
 
 
 def notify_buy_order(ticker: str, size: int, price: float, order_id: str) -> None:
     """Notify when a buy order is placed."""
-    send_email(
-        f"BUY ORDER: {ticker}",
-        f"Buy order placed!\n\n"
-        f"Ticker: {ticker}\n"
-        f"Size: {size} contracts\n"
-        f"Price: ${price:.2f}\n"
-        f"Order ID: {order_id}\n\n"
-        f"Sell order will be placed at 90¢."
+    send_notification(
+        f"**BUY ORDER: {ticker}**\n"
+        f"Size: {size} contracts @ ${price:.2f}\n"
+        f"Order ID: {order_id}"
     )
 
 
 def notify_fill(ticker: str, action: str, count: int, price: int, profit: float = None) -> None:
     """Notify when an order is filled."""
     if action == "sell" and profit is not None:
-        send_email(
-            f"SELL FILLED: {ticker}",
-            f"Position closed!\n\n"
-            f"Ticker: {ticker}\n"
-            f"Contracts: {count}\n"
-            f"Sell Price: {price}¢\n"
+        send_notification(
+            f"**SELL FILLED: {ticker}**\n"
+            f"Contracts: {count} @ {price}¢\n"
             f"Profit: ${profit:.2f}"
         )
     else:
-        send_email(
-            f"BUY FILLED: {ticker}",
-            f"Buy order filled!\n\n"
-            f"Ticker: {ticker}\n"
-            f"Contracts: {count}\n"
-            f"Fill Price: {price}¢"
+        send_notification(
+            f"**BUY FILLED: {ticker}**\n"
+            f"Contracts: {count} @ {price}¢"
         )

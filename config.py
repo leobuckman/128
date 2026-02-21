@@ -39,10 +39,8 @@ WS_MAX_RECONNECT_DELAY = 60.0
 ORDERBOOK_STALE_THRESHOLD = 30.0
 REST_RESYNC_INTERVAL = 30.0
 
-# Email notifications (Gmail SMTP)
-GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS", "")
-GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
-NOTIFICATION_EMAIL = "leo.s.buckman@gmail.com"
+# Discord webhook for notifications
+DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 
 # City to series ticker mapping
 CITIES = {

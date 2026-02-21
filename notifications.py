@@ -52,31 +52,6 @@ def send_notification(content: str) -> None:
     thread.start()
 
 
-def _parse_bucket(ticker: str) -> str:
-    """Parse temperature bucket from ticker (e.g., 'KXHIGHTATL-26FEB20-T80' -> '80°F or above')."""
-    parts = ticker.split("-")
-    if len(parts) >= 3:
-        bucket = parts[-1]  # e.g., "T80" or "B47.5"
-        if bucket.startswith("T"):
-            temp = bucket[1:]
-            return f"{temp}°F or above"
-        elif bucket.startswith("B"):
-            temp = bucket[1:]
-            return f"below {temp}°F"
-    return ticker
-
-
-def notify_trigger(ticker: str, city: str, price: int, hist_max: float) -> None:
-    """Notify when a market enters the trigger zone."""
-    bucket_desc = _parse_bucket(ticker)
-    city_name = city.replace("_", " ").title()
-    send_notification(
-        f"**TRIGGER: {city_name} {bucket_desc}**\n"
-        f"Price: {price}¢ | Historical Max: {hist_max:.0f}¢\n"
-        f"Waiting for confirmation..."
-    )
-
-
 def notify_buy_order(ticker: str, size: int, price: float, order_id: str) -> None:
     """Notify when a buy order is placed."""
     send_notification(
@@ -101,20 +76,3 @@ def notify_fill(ticker: str, action: str, count: int, price: int, profit: float 
         )
 
 
-def notify_trigger_expired(ticker: str, city: str, decision: str, current_price: int, threshold: int) -> None:
-    """Notify when a trigger expires after the 10-minute wait period."""
-    bucket_desc = _parse_bucket(ticker)
-    city_name = city.replace("_", " ").title()
-
-    if decision == "confirmed":
-        send_notification(
-            f"**CONFIRMED: {city_name} {bucket_desc}**\n"
-            f"Price {current_price}¢ >= {threshold}¢ threshold\n"
-            f"Placing buy order..."
-        )
-    else:
-        send_notification(
-            f"**REJECTED: {city_name} {bucket_desc}**\n"
-            f"Price {current_price}¢ < {threshold}¢ threshold\n"
-            f"Signal cancelled - no buy"
-        )

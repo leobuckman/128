@@ -10,22 +10,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Strategy parameters
-# Trigger: price drops under 55c after running max was 90-95c
-TRIGGER_PRICE = 60       # cents - trigger when price is under this
-BUY_PRICE = 55           # cents - limit buy order price (same as trigger high)
-SELL_TARGET = 90         # cents - GTC sell order price
+BUY_PRICE = 55           # cents - resting buy order price
+SELL_TARGET = 90         # cents - resting sell order price after buy fills
 
 # Qualification: running max must be in this range
 MAX_HIGH_THRESHOLD_LOW = 90   # cents - min historical max to qualify
 MAX_HIGH_THRESHOLD_HIGH = 99  # cents - max historical max to qualify
 MAX_HIGH_THRESHOLD = 90       # cents - kept for compatibility (uses low bound)
-
-# Confirmation: price must be >= this after waiting
-CONFIRM_THRESHOLD = 35   # cents - minimum price to confirm entry
-
-# Wait period: 10 candles (~10-15 minutes)
-CANDLE_WAIT_COUNT = 10   # number of candles to wait before confirmation
-CANDLE_DURATION_SECONDS = 60  # approximate seconds per candle (1 minute candles)
 
 MAX_TRADE_COST = 2.0    # dollars - max spend per trade
 HISTORY_REFRESH_INTERVAL = 60   # seconds between incremental history updates

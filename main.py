@@ -2,10 +2,8 @@
 Weather Dip Trading System - Main Entry Point
 
 Monitors Kalshi temperature markets for dip buying opportunities:
-1. TRIGGER: Price hits 50-55c after running max was 90-95c
-2. WAIT: 10 candles (~10-15 minutes)
-3. CONFIRM: Price still >= 35c? → Place limit buy at 55c
-4. EXIT: Immediately place sell limit at 90c
+1. When historical max >= 90c for a contract, place resting buy at 55c
+2. When buy fills, place resting sell at 90c
 """
 
 import asyncio
@@ -18,10 +16,8 @@ from zoneinfo import ZoneInfo
 from api import KalshiAPI
 from config import (
     CITIES, HISTORY_REFRESH_INTERVAL, MAX_HIGH_THRESHOLD, BUY_PRICE, SELL_TARGET,
-    TRIGGER_PRICE, CONFIRM_THRESHOLD, CANDLE_WAIT_COUNT
 )
 from models import ContractState
-from orderbook_manager import OrderBookManager
 from strategy import DipStrategy
 from websocket_client import KalshiWebSocket
 
@@ -38,15 +34,9 @@ class WeatherDipTrader:
     def __init__(self):
         self.api = KalshiAPI()
         self.ws_client = KalshiWebSocket(
-            on_snapshot=self._on_snapshot,
-            on_delta=self._on_delta,
             on_fill=self._on_fill,
             on_connect=self._on_ws_connect,
             on_disconnect=self._on_ws_disconnect,
-        )
-        self.ob_manager = OrderBookManager(
-            self.ws_client,
-            on_update=self._on_orderbook_update,
         )
         self.strategy = DipStrategy(self.api)
 
@@ -63,30 +53,9 @@ class WeatherDipTrader:
         logger.warning("WebSocket disconnected")
         self._ws_connected = False
 
-    def _on_snapshot(self, ticker: str, data: dict):
-        """Handle orderbook snapshot."""
-        self.ob_manager.handle_snapshot(ticker, data)
-
-    def _on_delta(self, ticker: str, data: dict):
-        """Handle orderbook delta."""
-        self.ob_manager.handle_delta(ticker, data)
-
     def _on_fill(self, fill_data: dict):
         """Handle fill notification from WebSocket."""
         self.strategy.handle_fill(fill_data)
-
-    def _on_orderbook_update(self, ticker: str):
-        """Called when orderbook updates - check for entry signals."""
-        book = self.ob_manager.get_book(ticker)
-        if not book:
-            return
-
-        yes_ask = book.get_best_yes_ask()
-        if yes_ask is None:
-            return
-
-        price_cents, _ = yes_ask
-        self.strategy.on_orderbook_update(ticker, price_cents)
 
     def _ticker_to_city(self, ticker: str) -> str:
         """Extract city from ticker by matching series prefix."""
@@ -129,6 +98,7 @@ class WeatherDipTrader:
     def analyze_historical_prices(self, city_markets: dict, full_refresh: bool = False):
         """
         Analyze each contract's historical max price after 9 AM.
+        Places buy orders for newly qualified tickers.
         """
         if full_refresh:
             logger.info("Fetching full historical data...")
@@ -163,6 +133,9 @@ class WeatherDipTrader:
                         newly_qualified.append((ticker, city, max_price))
                         logger.info(f"  QUALIFIED: {ticker} (max: {max_price:.0f}c)")
 
+                        # Place resting buy order immediately
+                        self.strategy.place_buy_order_for_qualified(ticker, city)
+
                     time.sleep(0.1)  # rate limit
 
                 except Exception as e:
@@ -176,8 +149,7 @@ class WeatherDipTrader:
 
         logger.info("=" * 60)
         logger.info("Weather Dip Trading System Starting")
-        logger.info(f"Strategy: Trigger < {TRIGGER_PRICE}c → "
-                    f"Wait {CANDLE_WAIT_COUNT} candles → Confirm >= {CONFIRM_THRESHOLD}c → "
+        logger.info(f"Strategy: When max >= {MAX_HIGH_THRESHOLD}c → "
                     f"Buy @ {BUY_PRICE}c, Sell @ {SELL_TARGET}c")
         logger.info("=" * 60)
 
@@ -194,16 +166,7 @@ class WeatherDipTrader:
             logger.error("No markets found. Exiting.")
             return
 
-        # 2. Analyze historical prices (full refresh at startup)
-        self.analyze_historical_prices(self._city_markets, full_refresh=True)
-
-        qualified_count = len(self.strategy.tickers_to_monitor)
-        logger.info(f"Monitoring {qualified_count} qualified contracts")
-
-        if not self.strategy.tickers_to_monitor:
-            logger.warning("No contracts qualify yet. Will check periodically.")
-
-        # 3. Start WebSocket
+        # 2. Start WebSocket (for fill notifications)
         ws_task = asyncio.create_task(self.ws_client.run())
 
         # Wait for connection
@@ -212,11 +175,18 @@ class WeatherDipTrader:
                 break
             await asyncio.sleep(0.5)
 
-        # Subscribe to orderbook updates and fill notifications
+        # Subscribe to fill notifications
         if self._ws_connected:
             await self.ws_client.subscribe_to_fills()
-            if self.strategy.tickers_to_monitor:
-                await self.ws_client.subscribe(list(self.strategy.tickers_to_monitor))
+
+        # 3. Analyze historical prices and place buy orders (full refresh at startup)
+        self.analyze_historical_prices(self._city_markets, full_refresh=True)
+
+        qualified_count = len(self.strategy.tickers_to_monitor)
+        logger.info(f"Monitoring {qualified_count} qualified contracts")
+
+        if not self.strategy.tickers_to_monitor:
+            logger.warning("No contracts qualify yet. Will check periodically.")
 
         # 4. Main monitoring loop
         logger.info("Entering main monitoring loop...")
@@ -231,55 +201,25 @@ class WeatherDipTrader:
                     self._last_history_scan = now
 
                     # Incremental update (only fetch new trades)
-                    newly_qualified = self.analyze_historical_prices(
+                    self.analyze_historical_prices(
                         self._city_markets, full_refresh=False
                     )
 
-                    # Subscribe to new qualified tickers
-                    if newly_qualified and self._ws_connected:
-                        new_tickers = [t for t, _, _ in newly_qualified]
-                        await self.ws_client.subscribe(new_tickers)
-
-                # Check pending signals that might be ready
-                self.strategy.check_pending_signals()
-
-                # Get pending signal statuses
-                pending_status = self.strategy.get_pending_signal_status()
-
-                # Log status for each monitored contract
+                # Log status
                 logger.info("-" * 50)
                 for ticker in sorted(self.strategy.tickers_to_monitor):
                     city = self._ticker_to_city(ticker) or "?"
                     bucket = self._ticker_to_bucket(ticker)
 
-                    # Get current ask price from orderbook or API
-                    current_ask = None
-                    book = self.ob_manager.get_book(ticker)
-                    if book:
-                        yes_ask = book.get_best_yes_ask()
-                        if yes_ask:
-                            current_ask = yes_ask[0]
-
-                    if current_ask is None:
-                        try:
-                            market = self.api.get_market(ticker)
-                            current_ask = market.get("market", {}).get("yes_ask", 0)
-                        except Exception:
-                            current_ask = 0
-
                     # Determine status
                     if ticker in self.strategy.sell_orders:
                         status = "waiting to sell"
-                    elif ticker in pending_status:
-                        remaining = pending_status[ticker]
-                        remaining_min = remaining / 60
-                        status = f"pending ({remaining_min:.1f}m)"
+                    elif ticker in self.strategy.buy_orders:
+                        status = "buy order resting"
                     else:
-                        status = "monitoring"
+                        status = "qualified"
 
-                    logger.info(
-                        f"{city:<12} | {bucket:<6} | ask: {current_ask:>3}c | {status}"
-                    )
+                    logger.info(f"{city:<12} | {bucket:<6} | {status}")
 
                 await asyncio.sleep(10)
 

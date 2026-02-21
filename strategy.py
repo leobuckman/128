@@ -151,7 +151,10 @@ class DipStrategy:
             positions = self.api.get_positions()
             for pos in positions:
                 if pos.get("ticker") == ticker and pos.get("position", 0) > 0:
-                    logger.info(f"Already holding position in {ticker}, skipping buy")
+                    position_size = pos.get("position", 0)
+                    logger.info(f"Already holding {position_size} contracts in {ticker}, placing sell order")
+                    # Place sell order for existing position
+                    self.place_sell_order(ticker, city, position_size)
                     return False
         except Exception as e:
             logger.warning(f"Failed to check positions for {ticker}: {e}")
@@ -263,7 +266,7 @@ class DipStrategy:
         logger.info(f"FILL RAW DATA: {fill_data}")
 
         order_id = fill_data.get("order_id")
-        ticker = fill_data.get("ticker")
+        ticker = fill_data.get("market_ticker") or fill_data.get("ticker")
         action = fill_data.get("action")
         fill_count = fill_data.get("count", 0)
         yes_price = fill_data.get("yes_price", 0)

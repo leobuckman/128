@@ -27,7 +27,7 @@ CONFIRM_THRESHOLD = 35   # cents - minimum price to confirm entry
 CANDLE_WAIT_COUNT = 10   # number of candles to wait before confirmation
 CANDLE_DURATION_SECONDS = 60  # approximate seconds per candle (1 minute candles)
 
-MAX_TRADE_COST = 5.0    # dollars - max spend per trade
+MAX_TRADE_COST = 2.0    # dollars - max spend per trade
 HISTORY_REFRESH_INTERVAL = 60   # seconds between incremental history updates
 
 # WebSocket settings

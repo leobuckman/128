@@ -51,6 +51,9 @@ class DipStrategy:
         # Positions we've bought (waiting for sell order placement)
         self.positions: Dict[str, dict] = {}  # ticker -> {city, size, entry_price}
 
+        # Tickers currently being processed (prevents duplicate order placement)
+        self._processing: Set[str] = set()
+
         # Trade history cache: ticker -> list of trades
         self._trade_cache: Dict[str, List[dict]] = {}
         # Last fetch timestamp per ticker (for incremental updates)
@@ -124,8 +127,8 @@ class DipStrategy:
         if ticker not in self.tickers_to_monitor:
             return None
 
-        # Skip if we already have a position or sell order
-        if ticker in self.positions or ticker in self.sell_orders:
+        # Skip if we already have a position, sell order, or are currently processing
+        if ticker in self.positions or ticker in self.sell_orders or ticker in self._processing:
             return None
 
         state = self.contract_states.get(ticker)
@@ -163,9 +166,14 @@ class DipStrategy:
                         f"CONFIRMED: {ticker} at {yes_ask}c >= {CONFIRM_THRESHOLD}c after "
                         f"{elapsed/60:.1f} min - placing limit buy at {BUY_PRICE}c"
                     )
-                    notify_trigger_expired(ticker, state.city, "confirmed", yes_ask, CONFIRM_THRESHOLD)
-                    del self.pending_signals[ticker]
-                    self.execute_buy(ticker, state.city, BUY_PRICE)
+                    # Mark as processing BEFORE removing from pending to prevent race
+                    self._processing.add(ticker)
+                    try:
+                        notify_trigger_expired(ticker, state.city, "confirmed", yes_ask, CONFIRM_THRESHOLD)
+                        del self.pending_signals[ticker]
+                        self.execute_buy(ticker, state.city, BUY_PRICE)
+                    finally:
+                        self._processing.discard(ticker)
                     return "buy_executed"
                 else:
                     # Price dropped below confirmation threshold - cancel
@@ -181,7 +189,7 @@ class DipStrategy:
     def execute_buy(self, ticker: str, city: str, limit_price: int) -> bool:
         """
         Place a GTC limit buy order at the specified price.
-        Also places a sell order at SELL_TARGET immediately.
+        Sell order is placed later when the buy fills (in handle_fill).
         """
         # Check if we already hold a position
         try:
@@ -205,15 +213,13 @@ class DipStrategy:
                 )
                 # Send email notification
                 notify_buy_order(ticker, size, price_dollars, order_id)
-                # Track the pending buy order and anticipated position
+                # Track the pending buy order (sell order placed after fill)
                 self.positions[ticker] = {
                     "city": city,
                     "size": size,
                     "entry_price": limit_price,
                     "buy_order_id": order_id,
                 }
-                # Place sell order immediately at SELL_TARGET (90c)
-                self.place_sell_order(ticker, city, size)
                 return True
             else:
                 logger.warning(f"BUY ORDER FAILED: {ticker} - no order_id returned")
@@ -270,9 +276,14 @@ class DipStrategy:
             f"price={yes_price}c order_id={order_id}"
         )
 
-        # Send notification for buy fills
+        # Handle buy fills - place sell order now that we hold the position
         if action == "buy" and ticker:
             notify_fill(ticker, action, fill_count, yes_price)
+            # Place sell order now that the buy has filled
+            position = self.positions.get(ticker)
+            if position and ticker not in self.sell_orders:
+                city = position.get("city", "")
+                self.place_sell_order(ticker, city, fill_count)
 
         # If this was a sell fill, we're done with this position
         if action == "sell" and ticker in self.sell_orders:
@@ -341,3 +352,4 @@ class DipStrategy:
 
         self.order_id_to_ticker.clear()
         self.pending_signals.clear()
+        self._processing.clear()

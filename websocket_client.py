@@ -93,10 +93,21 @@ class KalshiWebSocket:
         """Establish WebSocket connection with authentication."""
         headers = self._get_auth_headers()
         # Use extra_headers for websockets 13+, additional_headers for older versions
+        # ping_interval sends keepalive pings to prevent server timeout
         try:
-            self._ws = await websockets.connect(WS_URL, extra_headers=headers)
+            self._ws = await websockets.connect(
+                WS_URL,
+                extra_headers=headers,
+                ping_interval=30,
+                ping_timeout=10,
+            )
         except TypeError:
-            self._ws = await websockets.connect(WS_URL, additional_headers=headers)
+            self._ws = await websockets.connect(
+                WS_URL,
+                additional_headers=headers,
+                ping_interval=30,
+                ping_timeout=10,
+            )
         self._running = True
         self._reconnect_delay = WS_RECONNECT_DELAY
         logger.info("WebSocket connected to %s", WS_URL)

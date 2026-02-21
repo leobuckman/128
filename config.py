@@ -14,7 +14,7 @@ BUY_PRICE = 55           # cents - resting buy order price
 SELL_TARGET = 90         # cents - resting sell order price after buy fills
 
 # Buy zone: only place buy orders when ask is in this range
-BUY_ZONE_MIN = 50        # cents - below this, market is crashing, stay away
+BUY_ZONE_MIN = 20        # cents - below this, market is crashing, stay away
 BUY_ZONE_MAX = 60        # cents - above this, wait for dip (no order resting)
 
 # Qualification: running max must be in this range

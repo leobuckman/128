@@ -219,7 +219,15 @@ class WeatherDipTrader:
                     else:
                         status = "qualified"
 
-                    logger.info(f"{city:<12} | {bucket:<6} | {status}")
+                    # Get current ask price
+                    try:
+                        market = self.api.get_market(ticker)
+                        ask_cents = market.get("market", {}).get("yes_ask", 0)
+                        ask_str = f"A{ask_cents}" if ask_cents else "A--"
+                    except Exception:
+                        ask_str = "A--"
+
+                    logger.info(f"{city:<12} | {bucket:<6} | {ask_str:<5} | {status}")
 
                 await asyncio.sleep(10)
 

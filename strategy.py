@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
 
 from api import KalshiAPI
-from notifications import notify_trigger, notify_buy_order, notify_fill
+from notifications import notify_trigger, notify_buy_order, notify_fill, notify_trigger_expired
 from config import (
     BUY_PRICE,
     SELL_TARGET,
@@ -145,9 +145,9 @@ class DipStrategy:
                     f"TRIGGER: {ticker} hit {yes_ask}c (under {TRIGGER_PRICE}c) - "
                     f"waiting {CANDLE_WAIT_COUNT} candles (~{wait_minutes:.0f} min)"
                 )
-                # Send email notification
-                hist_max = getattr(state, 'hist_max', 0)
-                notify_trigger(ticker, yes_ask, hist_max)
+                # Send notification
+                hist_max = state.max_price_after_9am or 0
+                notify_trigger(ticker, state.city, yes_ask, hist_max)
                 return "signal_started"
 
         # Check if we have a pending signal that's ready for confirmation
@@ -163,6 +163,7 @@ class DipStrategy:
                         f"CONFIRMED: {ticker} at {yes_ask}c >= {CONFIRM_THRESHOLD}c after "
                         f"{elapsed/60:.1f} min - placing limit buy at {BUY_PRICE}c"
                     )
+                    notify_trigger_expired(ticker, state.city, "confirmed", yes_ask, CONFIRM_THRESHOLD)
                     del self.pending_signals[ticker]
                     self.execute_buy(ticker, state.city, BUY_PRICE)
                     return "buy_executed"
@@ -171,6 +172,7 @@ class DipStrategy:
                     logger.info(
                         f"REJECTED: {ticker} price {yes_ask}c < {CONFIRM_THRESHOLD}c - signal cancelled"
                     )
+                    notify_trigger_expired(ticker, state.city, "rejected", yes_ask, CONFIRM_THRESHOLD)
                     del self.pending_signals[ticker]
                     return "signal_cancelled"
 
